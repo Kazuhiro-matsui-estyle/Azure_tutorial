@@ -229,6 +229,53 @@ INSERT INTO dbo.transcripts (title, raw_text) VALUES (N'議事録', N'テスト'
 
 Python から DB-API のパラメータで渡す場合は、ドライバが Unicode として送るのでこの問題は起きない。
 
+### Refusing to load formula ... from untrusted tap
+
+```
+Error: Refusing to load formula microsoft/mssql-release/msodbcsql18 from untrusted tap
+microsoft/mssql-release.
+```
+
+Homebrew 6 系では、サードパーティ tap の formula は**明示的に信頼するまで読み込まれない**
+（サプライチェーン対策）。formula が壊れているわけではない。
+
+```bash
+brew trust --formula microsoft/mssql-release/msodbcsql18
+HOMEBREW_ACCEPT_EULA=Y brew install msodbcsql18
+```
+
+tap 全体を信頼する場合は `brew trust microsoft/mssql-release`。
+`github.com/Microsoft/homebrew-mssql-release` は Microsoft 公式の配布元なので信頼してよい。
+tap の URL が Microsoft のものであることだけ確認すること。
+
+### DYLD_LIBRARY_PATH を設定すべき？
+
+**不要。** 古い資料には `~/.zshrc` に
+`export DYLD_LIBRARY_PATH=/opt/homebrew/lib:$DYLD_LIBRARY_PATH` を追記する手順があるが、
+これは `msodbcsql17` 時代の回避策。現在の formula はインストール時に
+`odbcinst -i -d` でドライバを自動登録するため、環境変数なしで認識される。
+
+```bash
+odbcinst -q -d                                        # 登録済みドライバ
+python -c "import pyodbc; print(pyodbc.drivers())"    # pyodbc から見えるか
+```
+
+ここに `ODBC Driver 18 for SQL Server` が出ていれば設定は不要。
+`DYLD_LIBRARY_PATH` はそのシェルから起動するすべてのプロセスに影響するため、
+必要がないなら設定しないほうが安全。
+
+### ODBC Driver 17 と 18 の違い
+
+資料によっては `msodbcsql17` を入れる手順になっている。18 が現行なので 18 でよいが、
+**接続文字列のドライバ名が変わる**ことに注意する。
+
+```python
+DRIVER={ODBC Driver 17 for SQL Server}   # 資料のコード
+DRIVER={ODBC Driver 18 for SQL Server}   # 18 を入れたならこちら
+```
+
+このリポジトリのコード（`scripts/check_sql.py` / `db.py`）は最初から 18 を指定している。
+
 ### Can't open lib 'ODBC Driver 18 for SQL Server'
 
 ```
@@ -321,6 +368,29 @@ Python のバージョンには依存しない（3.13 / 3.14 のどちらでも�
 ---
 
 ## リソース作成・共通
+
+### リソース グループを作成するためのアクセス許可がありません
+
+```
+リソース グループをサブスクリプション <subscription-id> に作成するための
+アクセス許可がありません。
+```
+
+RBAC の問題。アカウントに **共同作成者 (Contributor)** 以上のロールが付いていない。
+リソース名やリージョンの指定は関係ない。
+
+1. 自分のロールを確認する
+   **サブスクリプション → 対象のサブスクリプション → 「アクセス制御 (IAM)」→
+   「アクセスの確認」→「自分のアクセスを表示」**
+2. 既に使えるリソースグループが無いか確認する
+   **ホーム → 「リソース グループ」**。研修用に管理者が先に作っている場合がある
+3. 無ければ管理者に依頼する。依頼時は次を伝えると一度で済む
+   - サブスクリプション名と ID
+   - 希望するリソースグループ名とリージョン（Japan East）
+   - **共同作成者ロール**（サブスクリプション全体が難しければリソースグループ単位でよい）
+   - **リソースプロバイダーの登録確認**: `Microsoft.CognitiveServices`（Azure OpenAI / Speech）と
+     `Microsoft.Sql`（SQL Database）。未登録だとリソースグループの権限があっても作成に失敗し、
+     **登録はサブスクリプションレベルの操作なので自分では実行できない**
 
 ### RequestDisallowedByPolicy
 

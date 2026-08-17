@@ -6,6 +6,9 @@ openai>=3.0
 # .env の読み込み
 python-dotenv>=1.1
 
+# Web UI（streamlit run app.py）
+streamlit>=1.50
+
 # Azure SQL Database
 #   別途 ODBC Driver 18 のインストールが必要:
 #     brew tap microsoft/mssql-release https://github.com/Microsoft/homebrew-mssql-release

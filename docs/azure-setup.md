@@ -74,8 +74,14 @@ python3.13 -m venv .venv
 # Azure SQL に pyodbc で繋ぐための ODBC ドライバ
 brew tap microsoft/mssql-release https://github.com/Microsoft/homebrew-mssql-release
 brew update
+brew trust --formula microsoft/mssql-release/msodbcsql18   # ← Homebrew 6 系で必要
 HOMEBREW_ACCEPT_EULA=Y brew install msodbcsql18
 ```
+
+> `brew trust` が必要なのは、Homebrew 6 系ではサードパーティ tap の formula が
+> **明示的に信頼するまで読み込まれない**ため（`Refusing to load formula ... from untrusted tap`）。
+> これは Microsoft 公式の配布元（`github.com/Microsoft/homebrew-mssql-release`）なので信頼してよい。
+> URL が Microsoft のものであることだけ確認すること。
 
 動作確認:
 
@@ -87,6 +93,13 @@ HOMEBREW_ACCEPT_EULA=Y brew install msodbcsql18
 > ⚠ `msodbcsql18` を入れる前は、この `import pyodbc` 自体が
 > `Library not loaded: .../libodbc.2.dylib` で失敗する（pyodbc が unixODBC に依存しているため）。
 > `msodbcsql18` を入れれば unixODBC も依存として一緒に入るので解決する。
+>
+> ⚠ **`DYLD_LIBRARY_PATH` を `~/.zshrc` に追記する必要はない。** 古い資料には
+> `export DYLD_LIBRARY_PATH=/opt/homebrew/lib:...` を追記する手順があるが、これは
+> `msodbcsql17` 時代の回避策。現在の formula はインストール時に `odbcinst -i -d` で
+> ドライバを自動登録するため、環境変数なしで認識される（実機で確認済み）。
+> `DYLD_LIBRARY_PATH` はそのシェルから起動する**すべてのプロセス**の
+> ライブラリ探索順を書き換えるため、無関係なツールが壊れる原因になる。
 >
 > **ここで詰まっても先に進んでよい。** `./.venv/bin/pip install pymssql` して
 > `.env` に `SQL_DRIVER_LIB=pymssql` を設定すれば、ODBC なしで接続できる
@@ -135,7 +148,20 @@ cp .env.example .env
 
 **Azure OpenAI はリソースを作っただけでは使えない。モデルをデプロイして初めて呼べるようになる。**
 
-1. リソースの概要画面から **「Microsoft Foundry ポータルを開く」**（`ai.azure.com` が開く）
+> ⚠ **「デプロイ」という言葉が 2 つの意味で使われている。**
+> リソース作成時に出る「デプロイが完了しました」は **ARM のデプロイ**（リソースを作る操作）で、
+> ここで言うモデルのデプロイとは別物。リソースグループの左メニュー「デプロイ」に出るのは前者。
+> SQL や Speech には ①しかないが、**Azure OpenAI だけは ② が追加で必要**。
+
+Foundry ポータル（`ai.azure.com`）には**新旧 2 つの UI** がある。右上の「新しい Foundry」
+トグルで切り替わる。手順が違うので、どちらを使っているか先に確認すること。
+
+#### クラシック UI の場合（手順が少ないのでおすすめ）
+
+新 UI が開いた場合は、リソースの詳細パネルにある **「Foundry クラシックで開く」** を押すか、
+右上の「新しい Foundry」トグルをオフにする。
+
+1. リソースの概要画面から **「Microsoft Foundry ポータルを開く」**
 2. 左メニューの **「デプロイ」**（または「モデル + エンドポイント」）
 3. **「+ モデルのデプロイ」→「基本モデルをデプロイする」**
 4. 一覧から**要約に使う小型のチャットモデル**を選ぶ
@@ -146,6 +172,23 @@ cp .env.example .env
    - ⚠ **この名前がコードから呼ぶときの識別子になる。** モデル名とは別物
    - 別の名前にした場合は `.env` の `AZURE_OPENAI_DEPLOYMENT` もそれに合わせる
 6. 「デプロイ」→ プロビジョニング状態が **成功** になるまで待つ
+
+途中で「Foundry リソースにアップグレードしますか」と聞かれたら **「キャンセル」** でよい。
+アップグレードしなくても今回の課題には十分で、余計な変更を避けられる。
+
+#### 新しい Foundry UI の場合
+
+1. 右上ナビゲーションの **「検出」** → 左ペインの **「モデル」**
+2. モデルを選択 → **「展開」→「Custom 設定」**
+3. デプロイ名を **`chat-summary`** にして **「デプロイ」**
+4. デプロイ済みモデルの管理は 右上 **「ビルド」** → 左ペイン **「モデル」**
+
+新 UI は **Foundry プロジェクトが前提**になっているため、「プロジェクトが必要」と表示されたら
+先に右上の「プロジェクトの作成」が必要になる。手数が増えるのでクラシック UI のほうが素直。
+
+なお、今回作ったのは Azure OpenAI（クラシック）タイプのリソースなので、
+新 UI のモデルカタログには **Azure OpenAI のモデルだけ**が表示される。
+要約用のチャットモデルしか使わないのでこれで問題ない。
 
 ### 3-3. キーとエンドポイントを取得する
 
