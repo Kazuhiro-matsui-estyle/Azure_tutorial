@@ -1,0 +1,23 @@
+# Azure 研修課題 — 環境構築用の依存
+
+# Azure OpenAI（本家 OpenAI と同じ SDK。エンドポイントの向き先だけ変える）
+openai>=3.0
+
+# .env の読み込み
+python-dotenv>=1.1
+
+# Azure SQL Database
+#   別途 ODBC Driver 18 のインストールが必要:
+#     brew tap microsoft/mssql-release https://github.com/Microsoft/homebrew-mssql-release
+#     brew update
+#     HOMEBREW_ACCEPT_EULA=Y brew install msodbcsql18
+pyodbc>=5.3
+
+# Azure Speech to Text（応用課題）
+azure-cognitiveservices-speech>=1.51
+
+# ---------------------------------------------------------------------------
+# 代替ドライバ: pyodbc が macOS で動かないときはこちらを使う（ODBC ドライバ不要）
+#   pip install pymssql   したうえで .env に SQL_DRIVER_LIB=pymssql を設定する
+# ---------------------------------------------------------------------------
+# pymssql>=2.3
