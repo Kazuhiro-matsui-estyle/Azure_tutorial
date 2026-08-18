@@ -83,8 +83,13 @@ def load_config() -> SqlConfig:
     )
 
 
-def _connect(cfg: SqlConfig):
-    """(connection, プレースホルダ) を返す。"""
+def _connect(cfg: SqlConfig, autocommit: bool = False):
+    """(connection, プレースホルダ) を返す。
+
+    autocommit=True が必要な場面がある。CREATE FULLTEXT CATALOG などの一部の DDL は
+    「ユーザートランザクション内では実行できない」ため、暗黙のトランザクションを
+    開かせないようにする必要がある。
+    """
     if cfg.driver_lib == "pymssql":
         import pymssql
 
@@ -95,6 +100,7 @@ def _connect(cfg: SqlConfig):
             database=cfg.database,
             login_timeout=60,  # サーバーレスの復帰待ちのため長め
             timeout=60,
+            autocommit=autocommit,
         )
         return conn, "%s"
 
@@ -110,21 +116,23 @@ def _connect(cfg: SqlConfig):
         "TrustServerCertificate=no;"
         "Connection Timeout=60;"
     )
-    return pyodbc.connect(conn_str), "?"
+    return pyodbc.connect(conn_str, autocommit=autocommit), "?"
 
 
 @contextmanager
-def connection(cfg: SqlConfig):
+def connection(cfg: SqlConfig, autocommit: bool = False):
     """接続を開いて (cursor, プレースホルダ) を渡し、終わったら必ず閉じる。"""
-    conn, ph = _connect(cfg)
+    conn, ph = _connect(cfg, autocommit)
     try:
         yield conn.cursor(), ph
-        conn.commit()
+        if not autocommit:
+            conn.commit()
     except Exception:
-        try:
-            conn.rollback()
-        except Exception:  # noqa: BLE001 — 後始末なので失敗は無視
-            pass
+        if not autocommit:
+            try:
+                conn.rollback()
+            except Exception:  # noqa: BLE001 — 後始末なので失敗は無視
+                pass
         raise
     finally:
         try:

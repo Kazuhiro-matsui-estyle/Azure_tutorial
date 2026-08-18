@@ -20,6 +20,7 @@ import streamlit as st
 
 import aoai
 import db
+import search as search_mod
 
 # ---------------------------------------------------------------------------
 # 定数
@@ -114,7 +115,7 @@ with st.sidebar:
     )
 
     st.divider()
-    if st.button("接続テスト", use_container_width=True):
+    if st.button("接続テスト", width="stretch"):
         client = aoai.create_client(cfg, timeout=float(timeout), max_retries=int(max_retries))
         try:
             with st.spinner("Azure OpenAI に接続中…"):
@@ -143,7 +144,9 @@ st.session_state.setdefault("api_calls", 0)
 st.title("📝 テキスト要約アプリ")
 st.caption("Azure OpenAI でテキストを要約し、結果を Azure SQL Database に保存します。")
 
-tab_summary, tab_chat, tab_usage = st.tabs(["要約", "チャット", "使用量"])
+tab_summary, tab_search, tab_chat, tab_usage = st.tabs(
+    ["要約", "検索", "チャット", "使用量"]
+)
 
 
 # ===========================================================================
@@ -275,6 +278,177 @@ with tab_summary:
 
 
 # ===========================================================================
+# 検索タブ
+#
+# 全文検索（FULL TEXT SEARCH）と LIKE を切り替えて、
+# キーワード（複数・AND/OR）・日付範囲・ページネーションで検索する。
+# ===========================================================================
+with tab_search:
+    st.caption(
+        "保存済みのテキストと要約を検索します。"
+        "日時はすべて **UTC** です（JST とは9時間ずれます）。"
+    )
+
+    try:
+        sql_cfg_search = db.load_config()
+    except db.ConfigError as exc:
+        st.warning(".env に SQL の設定がありません: " + ", ".join(exc.missing))
+        sql_cfg_search = None
+
+    if sql_cfg_search:
+        with st.form("search_form"):
+            raw_keywords = st.text_input(
+                "キーワード",
+                placeholder="サーバー 増強",
+                help="スペース区切りで複数指定できます。AND / OR は下の選択で切り替えます。",
+            )
+            c1, c2, c3 = st.columns(3)
+            match = c1.radio("結合", ["and", "or"], horizontal=True,
+                             format_func=lambda v: "すべて含む (AND)" if v == "and" else "いずれか (OR)")
+            mode_label = c2.radio(
+                "検索方法", ["全文検索", "LIKE", "両方を比較"],
+                help="全文検索は索引を使うので速い。LIKE は遅いが語中も拾える。",
+            )
+            target_label = c3.radio("検索対象", ["両方", "本文のみ", "要約のみ"])
+
+            c4, c5 = st.columns(2)
+            period = c4.date_input(
+                "期間（UTC・任意）", value=(),
+                help="開始日と終了日を選ぶと絞り込みます。未選択なら全期間。",
+            )
+            page_size = c5.number_input("1ページの件数", min_value=1, max_value=100, value=10)
+
+            submitted = st.form_submit_button("検索", type="primary")
+
+        # 検索条件が変わったらページを1に戻す
+        if submitted:
+            st.session_state["search_page"] = 1
+            st.session_state["search_params"] = {
+                "keywords": search_mod.parse_keywords(raw_keywords),
+                "match": match,
+                "mode_label": mode_label,
+                "target_label": target_label,
+                "period": tuple(period) if isinstance(period, (list, tuple)) else (period,),
+                "page_size": int(page_size),
+            }
+
+        params = st.session_state.get("search_params")
+
+        if params and not params["keywords"]:
+            st.warning("キーワードを入力してください。")
+        elif params:
+            targets = {
+                "両方": search_mod.ALL_TARGETS,
+                "本文のみ": (search_mod.TARGET_DOCUMENT,),
+                "要約のみ": (search_mod.TARGET_SUMMARY,),
+            }[params["target_label"]]
+
+            period = params["period"]
+            date_from = period[0] if len(period) >= 1 else None
+            date_to = period[1] if len(period) >= 2 else None
+
+            page = st.session_state.get("search_page", 1)
+
+            def run(mode: str):
+                return search_mod.search(
+                    sql_cfg_search,
+                    params["keywords"],
+                    mode=mode,
+                    match=params["match"],
+                    targets=targets,
+                    date_from=date_from,
+                    date_to=date_to,
+                    page=page,
+                    page_size=params["page_size"],
+                )
+
+            try:
+                if params["mode_label"] == "両方を比較":
+                    with st.spinner("検索中…"):
+                        fts = run(search_mod.MODE_FULLTEXT)
+                        like = run(search_mod.MODE_LIKE)
+
+                    st.markdown("#### 全文検索 と LIKE の比較")
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("全文検索 件数", f"{fts.total:,}")
+                    m2.metric("全文検索 時間", f"{fts.elapsed_ms:.0f} ms")
+                    m3.metric("LIKE 件数", f"{like.total:,}",
+                              delta=f"{like.total - fts.total:+,}")
+                    m4.metric("LIKE 時間", f"{like.elapsed_ms:.0f} ms",
+                              delta=f"{like.elapsed_ms - fts.elapsed_ms:+.0f} ms",
+                              delta_color="inverse")
+
+                    if like.total > fts.total:
+                        st.info(
+                            f"LIKE のほうが {like.total - fts.total:,} 件多くヒットしました。"
+                            "全文検索はトークンの先頭以外に含まれる語を拾えません"
+                            "（例: 本文の「1.5倍」は「倍」では一致しない）。"
+                            "詳しくは docs/search.md を参照。"
+                        )
+                    result = fts
+                    st.markdown("#### 全文検索の結果")
+                else:
+                    mode = (search_mod.MODE_FULLTEXT if params["mode_label"] == "全文検索"
+                            else search_mod.MODE_LIKE)
+                    with st.spinner("検索中…"):
+                        result = run(mode)
+
+                    r1, r2, r3 = st.columns(3)
+                    r1.metric("ヒット件数", f"{result.total:,}")
+                    r2.metric("所要時間", f"{result.elapsed_ms:.0f} ms")
+                    r3.metric("ページ", f"{result.page} / {result.total_pages}")
+
+                # --- 結果一覧 ---
+                if not result.hits:
+                    st.info("該当するものがありませんでした。")
+                else:
+                    for hit in result.hits:
+                        kind = "本文" if hit.source == "document" else "要約"
+                        st.markdown(
+                            f"**[{kind}] {hit.title}** "
+                            f"— スコア `{hit.score:.1f}` / #{hit.row_id} / {hit.created_at} UTC"
+                        )
+                        st.text(hit.snippet)
+                        st.divider()
+
+                    # --- ページ送り ---
+                    p1, p2, p3 = st.columns([1, 2, 1])
+                    if p1.button("← 前へ", disabled=result.page <= 1,
+                                 width="stretch"):
+                        st.session_state["search_page"] = result.page - 1
+                        st.rerun()
+                    p2.markdown(
+                        f"<div style='text-align:center'>{result.page} / {result.total_pages} ページ"
+                        f"（全 {result.total:,} 件）</div>",
+                        unsafe_allow_html=True,
+                    )
+                    if p3.button("次へ →", disabled=result.page >= result.total_pages,
+                                 width="stretch"):
+                        st.session_state["search_page"] = result.page + 1
+                        st.rerun()
+
+            except search_mod.SearchError as exc:
+                st.error(str(exc))
+            except Exception as exc:  # noqa: BLE001
+                show_error(exc, db.describe_error)
+
+        # --- 索引の状態（参考情報）---
+        with st.expander("全文索引の状態"):
+            st.caption(
+                "populate_status が 0 ならアイドル（構築完了）。"
+                "索引への反映は非同期なので、保存直後は検索に出ないことがあります。"
+            )
+            try:
+                rows = search_mod.index_status(sql_cfg_search)
+                st.dataframe(
+                    pd.DataFrame(rows, columns=["テーブル", "列", "有効", "populate_status"]),
+                    hide_index=True, width="stretch",
+                )
+            except Exception as exc:  # noqa: BLE001
+                show_error(exc, db.describe_error)
+
+
+# ===========================================================================
 # チャットタブ
 # ===========================================================================
 with tab_chat:
@@ -347,7 +521,7 @@ with tab_usage:
                                      "要約（先頭）", "作成日時(UTC)"],
                         ),
                         hide_index=True,
-                        use_container_width=True,
+                        width="stretch",
                     )
                 else:
                     st.info("まだ要約がありません。")
@@ -361,7 +535,7 @@ with tab_usage:
                             columns=["doc_id", "ファイル名", "文字数", "作成日時(UTC)"],
                         ),
                         hide_index=True,
-                        use_container_width=True,
+                        width="stretch",
                     )
                 else:
                     st.info("まだ保存されたテキストがありません。")
